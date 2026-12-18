@@ -5,6 +5,8 @@ ENV/
 
 # Ignorar configuraciones locales con datos sensibles
 .env
+.env.*
+!.env.example
 
 # Archivos temporales de Python y caché
 *.py[cod]
