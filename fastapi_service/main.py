@@ -7,6 +7,7 @@ from whatsapp import (
 )
 from pydantic import BaseModel
 from agent import procesar_chat, confirmar_accion
+from webhook_security import verify_meta_signature
 from openai import AsyncOpenAI as _AsyncOpenAI
 import os
 import io
@@ -19,6 +20,7 @@ import httpx
 VERIFY_TOKEN = os.getenv("WHATSAPP_VERIFY_TOKEN", "mi_secreto_caramia")
 WHATSAPP_TOKEN = os.getenv("WHATSAPP_API_TOKEN")
 PHONE_NUMBER_ID = os.getenv("WHATSAPP_PHONE_ID")
+META_APP_SECRET = os.getenv("META_APP_SECRET", "")
 AGENT_SECRET = os.getenv("AGENT_SECRET", "")
 ALLOWED_PHONE_NUMBER = os.getenv("ALLOWED_PHONE_NUMBER", "")
 
@@ -154,6 +156,10 @@ async def verificar_webhook(
 
 @app.post("/webhook")
 async def recibir_whatsapp(request: Request, background_tasks: BackgroundTasks):
+    if META_APP_SECRET and not verify_meta_signature(
+        await request.body(), request.headers.get("X-Hub-Signature-256"), META_APP_SECRET
+    ):
+        raise HTTPException(status_code=401, detail="Firma de Meta no valida")
     body = await request.json()
     try:
         datos_mensaje = parsear_mensaje_meta(body)

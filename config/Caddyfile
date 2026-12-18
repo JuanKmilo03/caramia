@@ -1,0 +1,16 @@
+{$APP_DOMAIN} {
+    # Conserva la ruta /webhook al enviar las peticiones a FastAPI.
+    handle /webhook {
+        reverse_proxy fastapi_ai:8000
+    }
+
+    # Esta API es exclusiva de la comunicacion interna del agente con Odoo.
+    @internal_api path /api/agent/action /api/agent/action/*
+    handle @internal_api {
+        respond "Not found" 404
+    }
+
+    handle {
+        reverse_proxy odoo:8069
+    }
+}

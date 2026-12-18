@@ -1,0 +1,39 @@
+# Usar junto al archivo base: docker compose -f docker-compose.yml -f docker-compose.vps.yml ...
+# Mantiene --dev=xml y publica solo el proxy HTTPS, sin restricciones por IP.
+services:
+  db:
+    restart: unless-stopped
+  redis:
+    ports: !reset []
+    restart: unless-stopped
+  odoo:
+    ports: !reset []
+    restart: unless-stopped
+  fastapi_ai:
+    ports: !reset []
+    restart: unless-stopped
+    environment:
+      - META_APP_SECRET=${META_APP_SECRET:?Configura el secreto de la aplicacion de Meta en .env}
+      - WHATSAPP_VERIFY_TOKEN=${WHATSAPP_VERIFY_TOKEN:?Configura WHATSAPP_VERIFY_TOKEN en .env}
+      - WHATSAPP_PHONE_ID=${WHATSAPP_PHONE_ID:?Configura WHATSAPP_PHONE_ID en .env}
+      - WHATSAPP_API_TOKEN=${WHATSAPP_API_TOKEN:?Configura WHATSAPP_API_TOKEN en .env}
+      - META_API_VERSION=${META_API_VERSION:?Configura META_API_VERSION en .env}
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    environment:
+      - APP_DOMAIN=${APP_DOMAIN:?Configura APP_DOMAIN en .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./config/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - odoo
+      - fastapi_ai
+
+volumes:
+  caddy-data:
+  caddy-config:

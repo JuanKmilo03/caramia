@@ -1,9 +1,17 @@
 import os
 import json
+import asyncio
+import logging
 import redis
 from openai import AsyncOpenAI
 from datetime import datetime, timedelta
 from tools.registry import TODAS_LAS_HERRAMIENTAS
+
+from agent_responses import formatear_resultado_odoo
+
+_logger = logging.getLogger(__name__)
+# Odoo espera 30 segundos por llamada. El proveedor debe terminar antes.
+AI_REQUEST_TIMEOUT = 20.0
 
 # Memoria a Corto Plazo
 redis_host = os.getenv("REDIS_HOST", "localhost")
@@ -13,8 +21,17 @@ redis_client = redis.Redis(host=redis_host, port=6379, db=0, decode_responses=Tr
 client = AsyncOpenAI(
     api_key=os.getenv("AI_API_KEY"),
     base_url=os.getenv("AI_URL"),
+    timeout=AI_REQUEST_TIMEOUT,
+    max_retries=0,
 )
 MODELO = os.getenv("AI_MODEL", "openai/gpt-oss-20b")
+
+
+async def solicitar_respuesta(**kwargs):
+    # Limite total, incluyendo conexion y lectura de la respuesta.
+    return await asyncio.wait_for(
+        client.chat.completions.create(**kwargs), timeout=AI_REQUEST_TIMEOUT
+    )
 
 def optimizar_tokens(mensajes, limite=8):
     """Mantiene el System Prompt y los últimos N mensajes, evitando romper lógicas de tools."""
@@ -99,12 +116,17 @@ async def procesar_chat(mensaje: str, user_id: int, contexto: str = ""):
     mensajes = optimizar_tokens(mensajes)
 
     try:
-        respuesta = await client.chat.completions.create(
+        respuesta = await solicitar_respuesta(
             model=MODELO,
             messages=mensajes,
             tools=TODAS_LAS_HERRAMIENTAS,
             tool_choice="auto" 
         )
+    except (asyncio.TimeoutError, TimeoutError):
+        return {
+            "tipo": "texto",
+            "respuesta": "La IA tardó demasiado en responder. No ejecuté ninguna acción; puedes intentarlo de nuevo."
+        }
     except Exception as e:
         msg = str(e)
         print(f"ERROR CHAT: {msg}", flush=True)
@@ -159,6 +181,9 @@ async def confirmar_accion(mensaje_original: str, mensaje_ia_seguro: dict, tool_
     
     # 1. Agregamos el resultado que devolvió Odoo (el éxito o el error)
     mensajes.append({"role": "tool", "tool_call_id": tool_id, "name": tool_name, "content": str(resultado_odoo)})
+    # Conservar el resultado aunque falle el proveedor; evita herramientas sin respuesta
+    # en el historial y permite que la siguiente pregunta use los datos ya consultados.
+    guardar_historial(user_id, mensajes)
 
     # 2. Creamos una lista temporal solo para esta llamada a Groq
     mensajes_para_groq = mensajes.copy()
@@ -170,14 +195,19 @@ async def confirmar_accion(mensaje_original: str, mensaje_ia_seguro: dict, tool_
     mensajes_para_groq = optimizar_tokens(mensajes_para_groq)
 
     # 3. Llamamos a Groq PASÁNDOLE LAS HERRAMIENTAS (Obligatorio por validación de la API)
-    respuesta_final = await client.chat.completions.create(
-        model=MODELO,
-        messages=mensajes_para_groq,
-        tools=TODAS_LAS_HERRAMIENTAS,
-        tool_choice="none"
-    )
-    
-    contenido_final = respuesta_final.choices[0].message.content
+    try:
+        respuesta_final = await solicitar_respuesta(
+            model=MODELO,
+            messages=mensajes_para_groq,
+            tools=TODAS_LAS_HERRAMIENTAS,
+            tool_choice="none"
+        )
+        contenido_final = respuesta_final.choices[0].message.content
+        if not contenido_final:
+            contenido_final = formatear_resultado_odoo(resultado_odoo)
+    except Exception as error:
+        _logger.warning("No se pudo redactar el resultado de %s: %s", tool_name, type(error).__name__)
+        contenido_final = formatear_resultado_odoo(resultado_odoo)
     
     # 4. Guardamos en el historial real (la respuesta final, pero sin la regla temporal)
     mensajes.append({"role": "assistant", "content": contenido_final})
